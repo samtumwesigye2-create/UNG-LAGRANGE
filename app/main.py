@@ -70,6 +70,17 @@ def _destination_url(name: str) -> str | None:
         return value.rstrip("/") if isinstance(value, str) else None
     return None
 
+def _destination_token(name: str) -> str | None:
+    """Resolve a destination-scoped JANUS bearer token from deployment config."""
+    try:
+        tokens = json.loads(os.getenv("LAGRANGE_DESTINATION_TOKENS_JSON", "{}"))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(tokens, dict):
+        return None
+    token = tokens.get(name)
+    return token.strip() if isinstance(token, str) and token.strip() else None
+
 
 def _reject_replay(nonce: str, now: int, service: str, key_id: str):
     """Atomically claim a signed nonce across replicas when Redis is configured.
@@ -158,19 +169,27 @@ async def relay(
     if not target:
         raise HTTPException(status_code=404, detail="destination not registered")
 
-    # PULSAR's established NEXUS ingress contract.
+    # PULSAR's NEXUS ingress is protected by JANUS bearer authorization.
+    # Never forward to it without a destination-scoped service credential.
     path = "/v1/nexus/inbound" if destination == "UNG-PULSAR" else "/v1/lagrange/inbound"
+    headers = {
+        "Content-Type": "application/json",
+        "X-Lagrange-Source": x_lagrange_service,
+        "X-Lagrange-Correlation-ID": str(envelope.get("idempotency_key", "")),
+        "User-Agent": "UNG-LAGRANGE/recovery-0.2",
+    }
+    if destination == "UNG-PULSAR":
+        destination_token = _destination_token(destination)
+        if not destination_token:
+            raise HTTPException(status_code=503, detail="destination_authorization_not_configured")
+        headers["Authorization"] = "Bearer " + destination_token
+
     forwarded = json.dumps(envelope.get("payload", {}), separators=(",", ":"), ensure_ascii=False).encode()
     req = urllib.request.Request(
         target + path,
         data=forwarded,
         method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-Lagrange-Source": x_lagrange_service,
-            "X-Lagrange-Correlation-ID": str(envelope.get("idempotency_key", "")),
-            "User-Agent": "UNG-LAGRANGE/recovery-0.2",
-        },
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=DELIVERY_TIMEOUT) as response:

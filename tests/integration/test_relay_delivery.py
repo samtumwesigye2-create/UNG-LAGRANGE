@@ -70,6 +70,7 @@ def configure(monkeypatch):
     monkeypatch.setattr(relay, "_service_registry", lambda: {
         "UNG-PULSAR": "https://pulsar.synthetic.invalid"
     })
+    monkeypatch.setenv("LAGRANGE_DESTINATION_TOKENS_JSON", '{"UNG-PULSAR":"synthetic-janus-service-token"}')
 
 
 def test_signed_relay_forwards_to_allowlisted_pulsar_and_returns_ack(monkeypatch):
@@ -93,6 +94,7 @@ def test_signed_relay_forwards_to_allowlisted_pulsar_and_returns_ack(monkeypatch
     assert captured["url"] == "https://pulsar.synthetic.invalid/v1/nexus/inbound"
     assert captured["body"]["message_id"] == "evt-synthetic-001"
     assert captured["headers"]["X-lagrange-correlation-id"] == "evt-synthetic-001"
+    assert captured["headers"]["Authorization"] == "Bearer synthetic-janus-service-token"
 
 
 def test_replayed_signed_request_is_rejected(monkeypatch):
@@ -106,6 +108,20 @@ def test_replayed_signed_request_is_rejected(monkeypatch):
 
     assert replayed.status_code == 401
     assert replayed.json()["detail"] == "replayed request"
+
+
+def test_pulsar_forwarding_fails_closed_without_janus_token(monkeypatch):
+    configure(monkeypatch)
+    monkeypatch.delenv("LAGRANGE_DESTINATION_TOKENS_JSON", raising=False)
+    calls = []
+    monkeypatch.setattr(relay.urllib.request, "urlopen", lambda *a, **k: calls.append(a))
+    body, headers = signed_request(relay_payload(), nonce="nonce-no-destination-token")
+
+    response = TestClient(relay.app).post("/v1/relay", content=body, headers=headers)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "destination_authorization_not_configured"
+    assert calls == []
 
 
 def test_unregistered_destination_is_rejected_without_forwarding(monkeypatch):

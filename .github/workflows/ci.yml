@@ -1,12 +1,13 @@
 name: LAGRANGE CI
 on:
   push:
-    branches: [feature/tdl-shared-replay-protection, feature/tdl-relay-integration-harness]
+    branches: [main, feature/tdl-relay-integration-mainline]
   pull_request:
-    branches: [main, feature/tdl-shared-replay-protection]
+    branches: [main]
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

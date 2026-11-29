@@ -23,3 +23,17 @@ LAGRANGE handles internal UNG service transport. GOVBRIDGE handles interoperabil
 ## Security
 
 Relay credentials are supplied only through deployment environment variables. Never commit service secrets.
+
+## PULSAR destination authorization
+
+For the NEXUS → LAGRANGE → PULSAR path, configure a JANUS-issued service bearer
+token in LAGRANGE's deployment secret manager:
+
+```text
+LAGRANGE_DESTINATION_TOKENS_JSON={"UNG-PULSAR":"<JANUS-issued-PULSAR-ingress-token>"}
+```
+
+The value must be issued by JANUS to a service identity authorized for
+`nexus.messages.write` (or an explicitly approved service-level equivalent).
+LAGRANGE fails closed with HTTP 503 when the PULSAR destination token is absent;
+it never forwards an unauthenticated request to PULSAR. Do not commit the token.

@@ -54,6 +54,7 @@ def test_replay_blocked(monkeypatch):
 def test_registry_routes_nexus_to_pulsar(monkeypatch):
     monkeypatch.setenv("LAGRANGE_SERVICE_SECRETS_JSON", '{"UNG-NEXUS":{"primary":"shared-secret"}}')
     monkeypatch.setenv("LAGRANGE_BOOTSTRAP_SERVICES_JSON", '{"UNG-PULSAR":"https://pulsar.example"}')
+    monkeypatch.setenv("LAGRANGE_DESTINATION_TOKENS_JSON", '{"UNG-PULSAR":"synthetic-janus-service-token"}')
     _seen_nonces.clear()
 
     class Response:
@@ -66,6 +67,7 @@ def test_registry_routes_nexus_to_pulsar(monkeypatch):
     def fake_open(req, timeout):
         seen["url"] = req.full_url
         seen["body"] = req.data
+        seen["headers"] = dict(req.header_items())
         return Response()
 
     monkeypatch.setattr("app.main.urllib.request.urlopen", fake_open)
@@ -74,4 +76,5 @@ def test_registry_routes_nexus_to_pulsar(monkeypatch):
     assert response.status_code == 200
     assert seen["url"] == "https://pulsar.example/v1/nexus/inbound"
     assert json.loads(seen["body"])["message_id"] == "m1"
+    assert seen["headers"]["Authorization"] == "Bearer synthetic-janus-service-token"
     assert response.json()["downstream_status"] == 202

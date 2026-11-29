@@ -3,6 +3,9 @@ import hmac
 import json
 import os
 import time
+import hashlib
+
+import redis
 import urllib.error
 import urllib.request
 
@@ -11,7 +14,10 @@ from fastapi import FastAPI, Header, HTTPException, Request
 app = FastAPI(title="UNG-LAGRANGE", version="recovery-0.2")
 MAX_CLOCK_SKEW_SECONDS = int(os.getenv("LAGRANGE_MAX_CLOCK_SKEW_SECONDS", "300"))
 DELIVERY_TIMEOUT = float(os.getenv("LAGRANGE_DELIVERY_TIMEOUT", "8"))
-_seen_nonces: dict[str, int] = {}
+_seen_nonces: dict[str, int] = {}  # development/test fallback only
+REDIS_URL = os.getenv("LAGRANGE_REPLAY_REDIS_URL", "").strip()
+REPLAY_KEY_PREFIX = os.getenv("LAGRANGE_REPLAY_KEY_PREFIX", "ung:lagrange:replay:")
+
 
 
 def _secret_registry() -> dict:
@@ -65,13 +71,35 @@ def _destination_url(name: str) -> str | None:
     return None
 
 
-def _reject_replay(nonce: str, now: int):
+def _reject_replay(nonce: str, now: int, service: str, key_id: str):
+    """Atomically claim a signed nonce across replicas when Redis is configured.
+
+    Production must configure LAGRANGE_REPLAY_REDIS_URL. The process-local
+    fallback is intentionally limited to development/test environments.
+    """
+    ttl = max(1, MAX_CLOCK_SKEW_SECONDS * 2)
+    if REDIS_URL:
+        replay_id = hashlib.sha256(f"{service}:{key_id}:{nonce}".encode()).hexdigest()
+        try:
+            client = redis.Redis.from_url(REDIS_URL, socket_connect_timeout=2,
+                                          socket_timeout=2, health_check_interval=30)
+            claimed = client.set(f"{REPLAY_KEY_PREFIX}{replay_id}", "1", nx=True, ex=ttl)
+        except redis.RedisError as exc:
+            raise HTTPException(status_code=503, detail="replay_protection_unavailable") from exc
+        if not claimed:
+            raise HTTPException(status_code=401, detail="replayed request")
+        return
+
+    if os.getenv("ENVIRONMENT", os.getenv("APP_ENV", "development")).lower() in {"prod", "production"}:
+        raise HTTPException(status_code=503, detail="shared_replay_store_required")
+
     expired = [n for n, expiry in _seen_nonces.items() if expiry < now]
     for n in expired:
         _seen_nonces.pop(n, None)
-    if nonce in _seen_nonces:
+    scoped_nonce = f"{service}:{key_id}:{nonce}"
+    if scoped_nonce in _seen_nonces:
         raise HTTPException(status_code=401, detail="replayed request")
-    _seen_nonces[nonce] = now + MAX_CLOCK_SKEW_SECONDS
+    _seen_nonces[scoped_nonce] = now + ttl
 
 
 @app.get("/health")
@@ -113,7 +141,7 @@ async def relay(
     if not hmac.compare_digest(expected, x_lagrange_signature):
         raise HTTPException(status_code=401, detail="invalid signature")
 
-    _reject_replay(x_lagrange_nonce, now)
+    _reject_replay(x_lagrange_nonce, now, x_lagrange_service, x_lagrange_key_id)
 
     try:
         envelope = json.loads(body)
